@@ -105,10 +105,30 @@ The file is `src/voucher/migrations/001_create_voucher_tables.sql`. It creates
 only `voucher_vouchers`, `voucher_redemptions` and `voucher_schema_migrations`.
 
 Either add it to the repo's migration folder (Prisma, TypeORM, knex, Flyway —
-whichever it uses) or run it directly:
+whichever it uses) or run it once with Node (from the repo root, `pg` must be
+installed):
 
 ```bash
-psql "$DATABASE_URL" -f src/voucher/migrations/001_create_voucher_tables.sql
+node -e "
+const { Pool } = require('pg');
+const { readFileSync } = require('node:fs');
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.query(readFileSync('src/voucher/migrations/001_create_voucher_tables.sql', 'utf8'))
+  .then(() => pool.end())
+  .catch((error) => { console.error(error); process.exit(1); });
+"
+```
+
+Check the tables:
+
+```bash
+node -e "
+const { Pool } = require('pg');
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.query(\"select table_name from information_schema.tables where table_schema='public' and table_name like 'voucher_%' order by table_name\")
+  .then((r) => { console.log(r.rows); return pool.end(); })
+  .catch((error) => { console.error(error); process.exit(1); });
+"
 ```
 
 ## 9. Run the integration prompt
@@ -159,8 +179,8 @@ Ask the owner to review. Do not merge it yourself.
 1. Deploy the `feature/voucher` branch to staging **with**
    `VOUCHER_ENABLED=false`.
 2. Check the existing checkout still works exactly as before.
-3. Run the migration on the staging database (`psql ... -f ...` or the deploy
-   step your platform uses).
+3. Run the migration on the staging database (the same Node command as step 8,
+   with staging's `DATABASE_URL`, or your platform's migration step).
 4. Set `VOUCHER_ENABLED=true` and restart staging.
 5. Test: available offers, validate, redeem an order, cancel the order and check
    that the voucher becomes usable again.
@@ -191,7 +211,13 @@ git push origin main
 Only if you must remove the tables (this deletes redemption history):
 
 ```bash
-psql "$DATABASE_URL" -c "DROP TABLE IF EXISTS voucher_redemptions, voucher_vouchers, voucher_schema_migrations;"
+node -e "
+const { Pool } = require('pg');
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.query('DROP TABLE IF EXISTS voucher_redemptions, voucher_vouchers, voucher_schema_migrations')
+  .then(() => pool.end())
+  .catch((error) => { console.error(error); process.exit(1); });
+"
 ```
 
 ## 16. If something fails
