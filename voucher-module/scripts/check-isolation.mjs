@@ -33,9 +33,15 @@ function isAllowedPackage(specifier) {
   return allowedPackages.has(packageName);
 }
 
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
 const problems = [];
 for (const file of await listTypeScriptFiles(srcRoot)) {
-  const source = await readFile(file, 'utf8');
+  const source = stripComments(await readFile(file, 'utf8'));
   for (const match of source.matchAll(importPattern)) {
     const specifier = match[1];
     if (!specifier) continue;
@@ -61,7 +67,7 @@ for (const file of await listTypeScriptFiles(srcRoot)) {
 for (const forbidden of ['host-app', 'frontend']) {
   const pattern = new RegExp(`(?:from|require\\(|import\\()\\s*['"][^'"]*${forbidden}`, 'g');
   for (const file of await listTypeScriptFiles(srcRoot)) {
-    const source = await readFile(file, 'utf8');
+    const source = stripComments(await readFile(file, 'utf8'));
     if (pattern.test(source)) {
       problems.push(`${relative(moduleRoot, file)} imports from ${forbidden}/`);
     }
