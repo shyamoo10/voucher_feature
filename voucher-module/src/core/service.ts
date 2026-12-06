@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { computeDiscount, sumItems } from './discount';
 import { evaluateVoucher, toVoucherSummary } from './eligibility';
 import { failureToError, validationError, VoucherError } from './errors';
@@ -33,7 +33,7 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export function generateVoucherCode(length = 8): string {
   let code = '';
   for (let index = 0; index < length; index += 1) {
-    code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+    code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   }
   return code;
 }
