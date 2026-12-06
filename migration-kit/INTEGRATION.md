@@ -13,9 +13,10 @@ Technical companion to `MIGRATE.md` and `INTEGRATE_PROMPT.md`.
 7. [Migrations and tables](#7-migrations-and-tables)
 8. [HTTP API](#8-http-api)
 9. [Safe checkout glue](#9-safe-checkout-glue)
-10. [Feature flag](#10-feature-flag)
-11. [Rollback](#11-rollback)
-12. [Known limits](#12-known-limits)
+10. [Security: keep voucher calls on the server](#10-security-keep-voucher-calls-on-the-server)
+11. [Feature flag](#11-feature-flag)
+12. [Rollback](#12-rollback)
+13. [Known limits](#13-known-limits)
 
 ## 1. How the module is built
 
@@ -287,7 +288,35 @@ exists, and `release` wherever the order becomes cancelled/refunded. If
 `redeem` fails after the order was created, the order is still valid — just
 without the discount.
 
-## 10. Feature flag
+## 10. Security: keep voucher calls on the server
+
+`validate`, `redeem` and `release` are trust boundaries, not storefront
+helpers. Treat the cart and the user as server facts.
+
+- **Call them in-process from your server-side checkout.** Use
+  `voucher.service.validate/redeem/release` inside the handler that prices and
+  creates the order. Do not build checkout by having the browser POST to these
+  endpoints.
+- **Build the cart on the server** from your own product and price rows. Never
+  accept a client-supplied `cart` (or `subtotal`, `discountAmount`, `finalTotal`)
+  and pass it through. The module re-sums the items it is given, but it trusts
+  the unit prices and quantities, so a client-supplied cart is a
+  client-supplied discount.
+- **Take `userId` from the authenticated session**, never from the body or a
+  query parameter. `context.userId` decides per-user limits and eligibility.
+- **Do not expose `POST /redeem` or `POST /release` to browsers.** Both accept
+  a caller-supplied `orderId`, and `redeem` accepts a cart, so an exposed route
+  lets anyone burn a limited voucher's quota, spend another customer's
+  per-user allowance, or release an order that is not theirs. If a client flow
+  genuinely needs it, add a server route that authenticates the user, checks
+  the order belongs to them, and then calls the service in-process.
+- **`POST /validate` and `GET /available` are read-only** and safe to expose,
+  but still build their input server-side, or re-validate in-process before
+  charging, so the price shown is the price charged.
+- **Check order ownership yourself.** The module never verifies that an
+  `orderId` belongs to `context.userId`; your checkout must.
+
+## 11. Feature flag
 
 `VOUCHER_ENABLED` defaults to **false**. `createVoucherModule` reads it unless
 you pass `config.enabled`. When disabled:
@@ -296,14 +325,14 @@ you pass `config.enabled`. When disabled:
 - every service method throws `VoucherError('VOUCHER_DISABLED')`
 - checkout glue catches it and places the order without a voucher
 
-## 11. Rollback
+## 12. Rollback
 
 1. Set `VOUCHER_ENABLED=false`, redeploy. Instant, no data loss.
 2. Revert the merge commit on `main` and open another PR.
 3. Leave `voucher_` tables alone; they do not affect existing features.
 4. Drop them only if required — this deletes redemption history.
 
-## 12. Known limits
+## 13. Known limits
 
 - One voucher per order (enforced by a unique `order_id`); the `stackable` flag
   only changes the `NOT_STACKABLE` validation reason.

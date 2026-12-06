@@ -148,7 +148,32 @@ Keep the discount already applied to the order; the voucher module is the
 source of truth for voucher usage, the order table stays the source of truth for
 prices.
 
-## Step 6 — Tests
+## Step 6 — Keep voucher calls server-side
+
+Security rules for everything you just wired up:
+
+- Call `validate`, `redeem` and `release` in-process from the server-side
+  checkout handler. Do not implement checkout by having the browser POST to
+  `/api/v1/vouchers/validate`, `/redeem` or `/release`.
+- Build the cart for those calls from the repo's own product and price rows.
+  Never take a cart, subtotal, discount or total from the request body and pass
+  it through: the module re-sums items, but it trusts the unit prices and
+  quantities, so a client-supplied cart is a client-supplied discount.
+- Read `userId` from your authenticated session or `req.user`, never from the
+  body or a query parameter. It drives per-user limits and eligibility.
+- Do not expose `POST /redeem` or `POST /release` to browsers. They accept a
+  caller-supplied `orderId` (and `redeem` a cart), so exposing them lets anyone
+  burn a limited voucher's quota, spend another customer's per-user allowance,
+  or release an order that is not theirs. If a client needs the capability, add
+  a server route that authenticates the user, verifies the order belongs to
+  them, and then calls the service in-process.
+- `POST /validate` and `GET /available` are read-only and may be exposed, but
+  still build their input server-side, or re-validate in-process before
+  charging, and set the price from the server-side result only.
+- Verify order ownership in your checkout; the module does not check that an
+  `orderId` belongs to the user.
+
+## Step 7 — Tests
 
 Run the existing test suite before your edits (already done in Step 1) and again
 after. The results must match. Then add the module tests:
@@ -157,7 +182,7 @@ after. The results must match. Then add the module tests:
 - At minimum add: validate does not write, redeem is idempotent per order,
   release frees quota, and an existing checkout test still passes.
 
-## Step 7 — Report
+## Step 8 — Report
 
 Finish with a report containing:
 
