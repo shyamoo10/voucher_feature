@@ -65,7 +65,6 @@ export interface RedemptionStats {
   redeemed: number;
   released: number;
   total: number;
-  byUser: number;
   totalDiscountAmount: number;
 }
 

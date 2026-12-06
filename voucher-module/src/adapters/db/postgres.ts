@@ -585,7 +585,6 @@ export function createPostgresVoucherRepository(pool: Pool): VoucherRepository {
         redeemed,
         released: row?.released ?? 0,
         total: reserved + redeemed,
-        byUser: 0,
         totalDiscountAmount: row?.total_discount_amount ?? 0,
       };
     },

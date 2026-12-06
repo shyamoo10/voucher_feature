@@ -109,7 +109,9 @@ export interface UsageCounts {
   byUser: number;
 }
 
-export interface RedemptionStats extends UsageCounts {
+export interface RedemptionStats {
+  /** Redemptions that currently consume quota (RESERVED + REDEEMED). */
+  total: number;
   reserved: number;
   redeemed: number;
   released: number;

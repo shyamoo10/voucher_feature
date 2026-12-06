@@ -272,7 +272,6 @@ export function createMemoryVoucherRepository(seed: MemoryRepositorySeed = {}): 
         redeemed,
         released,
         total: reserved + redeemed,
-        byUser: 0,
         totalDiscountAmount,
       };
     },
