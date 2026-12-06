@@ -337,6 +337,50 @@ export const repositoryContractCases: RepositoryContractCase[] = [
     },
   },
   {
+    name: 're-claiming a released order rewrites its voucher, user and currency',
+    async run(createRepository) {
+      const repository = await createRepository();
+      const first = await repository.create(sampleVoucher());
+      const second = await repository.create(
+        sampleVoucher({ id: 'voucher-second', code: 'SECOND', type: 'FIXED_AMOUNT', value: 500 }),
+      );
+
+      await repository.claim(
+        sampleClaim({ voucherId: first.id, orderId: 'order-reassign', userId: 'user-a' }),
+      );
+      await repository.release('order-reassign', new Date('2026-01-03T00:00:00.000Z'));
+
+      const again = await repository.claim(
+        sampleClaim({
+          voucherId: second.id,
+          code: second.code,
+          orderId: 'order-reassign',
+          userId: 'user-b',
+          discountAmount: 420,
+          currency: 'USD',
+        }),
+      );
+      assert.equal(again.outcome, 'CLAIMED');
+      if (again.outcome !== 'CLAIMED') return;
+      assert.equal(again.redemption.voucherId, second.id);
+      assert.equal(again.redemption.userId, 'user-b');
+      assert.equal(again.redemption.currency, 'USD');
+
+      const stored = await repository.findRedemptionByOrderId('order-reassign');
+      assert.equal(stored?.voucherId, second.id);
+      assert.equal(stored?.userId, 'user-b');
+      assert.equal(stored?.currency, 'USD');
+      assert.equal(stored?.discountAmount, 420);
+      assert.equal(stored?.status, 'REDEEMED');
+
+      // The one row now belongs to the new voucher and user.
+      assert.deepEqual(await repository.usageCounts(first.id, 'user-a'), { total: 0, byUser: 0 });
+      assert.deepEqual(await repository.usageCounts(second.id, 'user-b'), { total: 1, byUser: 1 });
+      assert.equal((await repository.listRedemptions(first.id, 1, 10)).total, 0);
+      assert.equal((await repository.listRedemptions(second.id, 1, 10)).total, 1);
+    },
+  },
+  {
     name: 'reports stats and lists redemptions',
     async run(createRepository) {
       const repository = await createRepository();

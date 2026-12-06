@@ -184,6 +184,8 @@ export function createMemoryVoucherRepository(seed: MemoryRepositorySeed = {}): 
       if (existing) {
         const reactivated: Redemption = {
           ...existing,
+          voucherId: input.voucherId,
+          userId: input.userId,
           discountAmount: input.discountAmount,
           currency: input.currency,
           status: input.status,

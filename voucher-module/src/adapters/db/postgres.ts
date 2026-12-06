@@ -451,12 +451,23 @@ export function createPostgresVoucherRepository(pool: Pool): VoucherRepository {
         let redemption: Redemption;
         if (existing) {
           const reactivated = await client.query<RedemptionRow>(
+            // A re-activated row keeps its id but must describe the claim that
+            // now holds the order, so the voucher, user and currency move too.
             `UPDATE voucher_redemptions
-               SET status = $2, discount_amount = $3, currency = $4,
-                   released_at = NULL, updated_at = $5
+               SET voucher_id = $2, user_id = $3, status = $4,
+                   discount_amount = $5, currency = $6,
+                   released_at = NULL, updated_at = $7
              WHERE order_id = $1
              RETURNING *`,
-            [input.orderId, input.status, input.discountAmount, input.currency, input.now],
+            [
+              input.orderId,
+              input.voucherId,
+              input.userId,
+              input.status,
+              input.discountAmount,
+              input.currency,
+              input.now,
+            ],
           );
           redemption = rowToRedemption(reactivated.rows[0] as RedemptionRow);
         } else {
