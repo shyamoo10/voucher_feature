@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+dist-tests/
+build/
+coverage/
+
+# environment
+.env
+.env.*
+!.env.example
+
+# logs and local tooling
+*.log
+.deps/
+tmp/
+.DS_Store
