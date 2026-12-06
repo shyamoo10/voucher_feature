@@ -1,0 +1,56 @@
+name: voucher_feature
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-voucher}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-voucher_feature}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  host-app:
+    build:
+      context: .
+      dockerfile: host-app/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-voucher}:${POSTGRES_PASSWORD:-change-me}@db:5432/${POSTGRES_DB:-voucher_feature}
+      PORT: '4000'
+      VOUCHER_ENABLED: ${VOUCHER_ENABLED:-true}
+    ports:
+      - '${HOST_APP_PORT:-4000}:4000'
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - '${FRONTEND_PORT:-8080}:80'
+    depends_on:
+      host-app:
+        condition: service_healthy
+
+volumes:
+  db-data:

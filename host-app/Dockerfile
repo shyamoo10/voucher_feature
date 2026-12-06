@@ -21,6 +21,8 @@ COPY --from=build /app/voucher-module ./voucher-module
 COPY --from=build /app/host-app/package.json ./host-app/package.json
 COPY --from=build /app/host-app/node_modules ./host-app/node_modules
 COPY --from=build /app/host-app/dist ./host-app/dist
+COPY host-app/entrypoint.sh ./host-app/entrypoint.sh
+RUN chmod +x ./host-app/entrypoint.sh
 WORKDIR /app/host-app
 EXPOSE 4000
-CMD ["node", "dist/server.js"]
+CMD ["sh", "./entrypoint.sh"]
