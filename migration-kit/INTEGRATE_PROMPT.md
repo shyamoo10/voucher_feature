@@ -58,10 +58,15 @@ Hard requirements for the adapter:
 - `release()` frees quota and is idempotent.
 - Never read or write any table that does not start with `voucher_`.
 
-Write the migration in the repository's own style (same folder, same naming
-convention, same runner) with the same columns as
-`src/voucher/migrations/001_create_voucher_tables.sql` and indexes for
-`upper(code)` unique, `order_id` unique, and `(voucher_id, status)`.
+Write the migrations in the repository's own style (same folder, same naming
+convention, same runner). There are **two** files and both must be applied, in
+order:
+
+- `src/voucher/migrations/001_create_voucher_tables.sql` — the same columns and
+the indexes for `upper(code)` unique, `order_id` unique, and
+`(voucher_id, status)`.
+- `src/voucher/migrations/002_add_campaign.sql` — adds the nullable `campaign`
+text column and a partial index on it. Safe to run twice.
 
 ## Step 3 — Auth glue using the repo's existing auth
 
@@ -173,7 +178,34 @@ Security rules for everything you just wired up:
 - Verify order ownership in your checkout; the module does not check that an
   `orderId` belongs to the user.
 
-## Step 7 — Tests
+## Step 7 — Partner campaigns (only if the shop uses them)
+
+Vouchers can carry an optional `campaign` label (for example
+`BLUE_LIGHT_CARD`). It groups codes for reporting and export and does not change
+validation. The module adds four admin routes, all using the same admin auth as
+the rest of `/admin`:
+
+- `GET /admin/campaigns` — per-campaign totals: `totalCodes`, `unusedCodes`,
+  `redeemed`, `released`, `activeCodes`, `totalDiscountAmount` (minor units).
+- `GET /admin/campaigns/:campaign/codes.csv` — `text/csv` attachment with
+  `code,status,usageLimitTotal,usageLimitPerUser,expiresAt,redemptions`.
+- `GET /admin/campaigns/:campaign/redemptions.csv` — `text/csv` attachment with
+  `code,orderId,userId,discountAmount,currency,status,createdAt,releasedAt`.
+- `POST /admin/campaigns/:campaign/import` — `{ codes: string[], template: {
+  name, type, value, maxDiscountAmount?, minOrderAmount?, startsAt?, expiresAt?,
+  currency, usageLimitTotal?, usageLimitPerUser?, status } }`. Codes are
+  normalised, validated (4-40 chars, A-Z 0-9 - _), de-duplicated against the
+  database and each other, capped at 5000 per call, and one bad code does not
+  stop the rest. `usageLimitTotal` defaults to 1. Returns
+  `{ created, duplicates, invalid }`.
+
+Do not invent a Blue Light Card API integration or automatic cardholder
+verification; none exists in this module. A dedicated link such as
+`https://shop.example/?voucher=CODE` only needs the frontend to read the code
+and call `validate`. Keep `validate`, `redeem` and `release` server-side as in
+Step 6: do not expose `/redeem` or `/release` to browsers.
+
+## Step 8 — Tests
 
 Run the existing test suite before your edits (already done in Step 1) and again
 after. The results must match. Then add the module tests:
@@ -182,7 +214,7 @@ after. The results must match. Then add the module tests:
 - At minimum add: validate does not write, redeem is idempotent per order,
   release frees quota, and an existing checkout test still passes.
 
-## Step 8 — Report
+## Step 9 — Report
 
 Finish with a report containing:
 

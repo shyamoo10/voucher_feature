@@ -7,7 +7,8 @@
   - `adapters/db/postgres.ts`, `adapters/db/memory.ts`
   - `adapters/http/express.ts`, `adapters/http/rateLimit.ts`
   - `adapters/auth/examples.ts`
-  - `migrations/001_create_voucher_tables.sql` and `migrations/index.ts`
+  - `migrations/001_create_voucher_tables.sql`, `migrations/002_add_campaign.sql`
+    and `migrations/index.ts` (apply both migrations, in order)
   - `testing/contract.ts` (shared adapter contract)
   - `index.ts`, `createVoucherModule.ts`
 - [ ] `voucher-module/tests/` → optional, recommended: `tests/voucher/`
@@ -38,7 +39,7 @@ src/
       discount.ts  eligibility.ts  errors.ts  index.ts
       ports.ts  service.ts  types.ts  validation.ts
     migrations/
-      001_create_voucher_tables.sql  index.ts
+      001_create_voucher_tables.sql  002_add_campaign.sql  index.ts
     testing/
       contract.ts  index.ts
     createVoucherModule.ts

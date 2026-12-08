@@ -13,10 +13,11 @@ Technical companion to `MIGRATE.md` and `INTEGRATE_PROMPT.md`.
 7. [Migrations and tables](#7-migrations-and-tables)
 8. [HTTP API](#8-http-api)
 9. [Safe checkout glue](#9-safe-checkout-glue)
-10. [Security: keep voucher calls on the server](#10-security-keep-voucher-calls-on-the-server)
-11. [Feature flag](#11-feature-flag)
-12. [Rollback](#12-rollback)
-13. [Known limits](#13-known-limits)
+10. [Blue Light Card / partner campaigns](#10-blue-light-card--partner-campaigns)
+11. [Security: keep voucher calls on the server](#11-security-keep-voucher-calls-on-the-server)
+12. [Feature flag](#12-feature-flag)
+13. [Rollback](#13-rollback)
+14. [Known limits](#14-known-limits)
 
 ## 1. How the module is built
 
@@ -153,6 +154,9 @@ Implement `VoucherRepository` from `src/voucher/core/ports.ts`:
 | `release(orderId, now)` | set `RELEASED`; `NOT_FOUND` / `ALREADY_RELEASED` / `RELEASED` |
 | `listRedemptions(voucherId, page, pageSize)` | newest first |
 | `stats(voucherId)` | counts by status + total discount of active rows |
+| `campaignSummaries()` | aggregate the campaign report per non-empty campaign |
+| `campaignCodeRows(campaign)` | non-deleted vouchers in a campaign + redemption count per code |
+| `campaignRedemptionRows(campaign)` | redemptions joined to their voucher's code, newest first |
 
 `claim` is the one hard method. Rules:
 
@@ -222,7 +226,11 @@ same as it does on Postgres.
 
 ## 7. Migrations and tables
 
-`src/voucher/migrations/001_create_voucher_tables.sql` creates:
+`src/voucher/migrations/001_create_voucher_tables.sql` creates the tables and
+`002_add_campaign.sql` adds the optional `campaign` column and its partial
+index. Run **both**, in order:
+
+001 creates:
 
 - `voucher_vouchers` — one row per voucher. `eligibility` is `jsonb`; `code`
   unique on `upper(code)`; money columns are integers in minor units.
@@ -254,6 +262,10 @@ Relative to the mount point (`/api/v1/vouchers` in the examples).
 | DELETE | `/admin/:id` | admin | soft delete |
 | POST | `/admin/bulk-generate` | admin | create many unique codes |
 | GET | `/admin/:id/redemptions?page=&pageSize=` | admin | redemption list |
+| GET | `/admin/campaigns` | admin | per-campaign report |
+| POST | `/admin/campaigns/:campaign/import` | admin | import a partner code list |
+| GET | `/admin/campaigns/:campaign/codes.csv` | admin | export the campaign's codes |
+| GET | `/admin/campaigns/:campaign/redemptions.csv` | admin | export the campaign's redemptions |
 | GET | `/available?cart=<JSON>&isFirstOrder=` | customer | offers valid for this cart |
 | POST | `/validate` | customer | check code, changes nothing |
 | POST | `/redeem` | customer | atomically claim for an order |
@@ -288,7 +300,215 @@ exists, and `release` wherever the order becomes cancelled/refunded. If
 `redeem` fails after the order was created, the order is still valid — just
 without the discount.
 
-## 10. Security: keep voucher calls on the server
+## 10. Blue Light Card / partner campaigns
+
+A Blue Light Card member signs in on Blue Light Card, opens this shop's offer,
+and copies the code shown there. Blue Light Card decides who is a cardholder;
+this shop only sees a normal voucher code at checkout. Nothing about the code
+is special — it is a voucher with a `campaign` label so the shop can report on
+it later.
+
+### Shared code, unique codes, or a dedicated link
+
+One decision drives the setup: what does the partner give you?
+
+| Partner gives you | What to create |
+| --- | --- |
+| **One shared code** (printed in the offer, every member copies it) | A normal voucher. Use the seeded `BLC10` as the pattern: `usageLimitPerUser: 1` so each member can use it once, no `usageLimitTotal` so there is no overall cap. |
+| **One unique code per member** (the partner prints/uploads a list) | Import the list with `POST /admin/campaigns/:campaign/import`. Each code is created single-use (`usageLimitTotal: 1`) unless the template says otherwise. |
+| **A dedicated link** such as `https://shop.example/?voucher=CODE` | Nothing on the backend. The shop frontend reads `voucher` from the query string and calls the normal `POST /validate`; the request body is unchanged. |
+
+The `campaign` label is optional and only groups codes for the report and the
+CSV exports. It does not affect `validate`, `redeem` or `release`, and it is
+stored upper-cased (A-Z, 0-9, `-`, `_`, 1-40 characters).
+
+**For the frontend team:** a dedicated link needs only this — read the
+`voucher` query parameter, pre-fill the voucher field (or call `validate` with
+it), and let the customer continue. There is no new endpoint and no backend
+change. The code in the URL is exactly the code the member would paste.
+
+### Create a campaign
+
+Create the first voucher with the label. This is the shared-code example:
+
+```bash
+curl -sS -X POST http://localhost:4000/api/v1/vouchers/admin \
+  -H 'content-type: application/json' \
+  -H 'x-demo-user: seed-script' \
+  -H 'x-demo-admin: true' \
+  -d '{
+    "code": "BLC10",
+    "campaign": "BLUE_LIGHT_CARD",
+    "name": "Blue Light Card 10% off",
+    "type": "PERCENTAGE",
+    "value": 10,
+    "maxDiscountAmount": 5000,
+    "usageLimitPerUser": 1,
+    "currency": "GBP",
+    "status": "ACTIVE"
+  }'
+```
+
+Windows (`cmd.exe` or PowerShell): save the JSON body as `blc10.json` in the
+current folder and point `curl.exe` at it. That avoids `cmd`/PowerShell quoting
+differences entirely (PowerShell's `curl` alias is `Invoke-WebRequest`, so call
+`curl.exe` explicitly):
+
+```bat
+curl.exe -sS -X POST http://localhost:4000/api/v1/vouchers/admin -H "content-type: application/json" -H "x-demo-user: seed-script" -H "x-demo-admin: true" -d "@blc10.json"
+```
+
+```json
+{
+  "code": "BLC10",
+  "campaign": "BLUE_LIGHT_CARD",
+  "name": "Blue Light Card 10% off",
+  "type": "PERCENTAGE",
+  "value": 10,
+  "maxDiscountAmount": 5000,
+  "usageLimitPerUser": 1,
+  "currency": "GBP",
+  "status": "ACTIVE"
+}
+```
+
+The `x-demo-*` headers are demo auth only. In the real backend use its session
+or JWT; see [Auth adapters](#4-auth-adapters).
+
+### Import codes the partner supplies
+
+One call creates one voucher per code, all in the campaign. Codes are trimmed
+and upper-cased; 4-40 characters of A-Z, 0-9, `-`, `_` are accepted; anything
+else is reported in `invalid` without stopping the rest. Codes already in the
+database (or repeated in the same request) are reported in `duplicates`.
+Up to 5000 codes per call. `usageLimitTotal` defaults to **1**.
+
+```bash
+curl -sS -X POST http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/import \
+  -H 'content-type: application/json' \
+  -H 'x-demo-user: seed-script' \
+  -H 'x-demo-admin: true' \
+  -d '{
+    "codes": ["BLC-U-0001", "BLC-U-0002", "BLC-U-0003"],
+    "template": {
+      "name": "Blue Light Card member code",
+      "type": "PERCENTAGE",
+      "value": 10,
+      "maxDiscountAmount": 5000,
+      "usageLimitPerUser": 1,
+      "currency": "GBP",
+      "status": "ACTIVE"
+    }
+  }'
+```
+
+```bat
+curl.exe -sS -X POST "http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/import" -H "content-type: application/json" -H "x-demo-user: seed-script" -H "x-demo-admin: true" -d "@import.json"
+```
+
+Where `import.json` holds the same `codes` / `template` object shown above.
+
+Response:
+
+```json
+{
+  "created": [ { "code": "BLC-U-0001", "campaign": "BLUE_LIGHT_CARD", "usageLimitTotal": 1 } ],
+  "duplicates": ["BLC-U-0002"],
+  "invalid": [ { "code": "BAD CODE!", "reason": "Code must be 4-40 characters using A-Z, 0-9, dash and underscore" } ]
+}
+```
+
+`created` contains the full voucher rows, so a large import returns a large
+response. Import 5000 codes in one call only if the admin UI can handle it.
+
+### Export codes for the partner
+
+```bash
+curl -sS -o blc-codes.csv -D - \
+  http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/codes.csv \
+  -H 'x-demo-user: seed-script' -H 'x-demo-admin: true'
+```
+
+```bat
+curl.exe -sS -o blc-codes.csv "http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/codes.csv" -H "x-demo-user: seed-script" -H "x-demo-admin: true"
+```
+
+The response is `text/csv` with
+`Content-Disposition: attachment; filename="campaign-BLUE_LIGHT_CARD-codes.csv"`.
+Columns: `code,status,usageLimitTotal,usageLimitPerUser,expiresAt,redemptions`.
+`redemptions` counts every redemption row for the code, including released
+ones. Codes are sorted alphabetically.
+
+Spreadsheet formula injection is prevented: a cell that starts with `=`, `+`,
+`-` or `@` is written with a leading single quote, so Excel/Sheets show text
+instead of running a formula. This applies to both CSV exports.
+
+### Export redemptions
+
+```bash
+curl -sS -o blc-redemptions.csv \
+  http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/redemptions.csv \
+  -H 'x-demo-user: seed-script' -H 'x-demo-admin: true'
+```
+
+```bat
+curl.exe -sS -o blc-redemptions.csv "http://localhost:4000/api/v1/vouchers/admin/campaigns/BLUE_LIGHT_CARD/redemptions.csv" -H "x-demo-user: seed-script" -H "x-demo-admin: true"
+```
+
+Columns: `code,orderId,userId,discountAmount,currency,status,createdAt,releasedAt`.
+Newest first. `discountAmount` is in minor units (pence for GBP).
+
+### Read the campaign report
+
+```bash
+curl -sS http://localhost:4000/api/v1/vouchers/admin/campaigns \
+  -H 'x-demo-user: seed-script' -H 'x-demo-admin: true'
+```
+
+```bat
+curl.exe -sS "http://localhost:4000/api/v1/vouchers/admin/campaigns" -H "x-demo-user: seed-script" -H "x-demo-admin: true"
+```
+
+```json
+{
+  "campaigns": [
+    {
+      "campaign": "BLUE_LIGHT_CARD",
+      "totalCodes": 6,
+      "unusedCodes": 4,
+      "redeemed": 2,
+      "released": 1,
+      "activeCodes": 6,
+      "totalDiscountAmount": 7490
+    }
+  ]
+}
+```
+
+- `totalCodes` — vouchers in the campaign that are not deleted.
+- `unusedCodes` — vouchers with no `RESERVED`/`REDEEMED` redemption. A released
+  redemption frees the code again, so it becomes unused.
+- `redeemed` — redemptions currently consuming quota (`RESERVED` + `REDEEMED`).
+- `released` — released redemptions.
+- `activeCodes` — vouchers whose status is `ACTIVE`.
+- `totalDiscountAmount` — sum of active discounts in minor units; £74.90 here.
+
+The admin voucher list also accepts `?campaign=BLUE_LIGHT_CARD` next to
+`search`, `status`, `type`, `page` and `pageSize`.
+
+### What is not built
+
+- **No Blue Light Card API integration.** There is no endpoint, field, webhook,
+  token or authentication scheme for Blue Light Card in this module. None is
+  invented here.
+- **No automatic cardholder verification.** The shop cannot tell whether a
+  customer is a Blue Light Card member. If that matters, the shop must ask Blue
+  Light Card to supply codes, a dedicated link, or whatever verification they
+  offer — and wire it up separately.
+- Codes are only checked as vouchers: status, dates, limits, eligibility and
+  campaign label. That is enough for "the shop honours the code".
+
+## 11. Security: keep voucher calls on the server
 
 `validate`, `redeem` and `release` are trust boundaries, not storefront
 helpers. Treat the cart and the user as server facts.
@@ -316,7 +536,7 @@ helpers. Treat the cart and the user as server facts.
 - **Check order ownership yourself.** The module never verifies that an
   `orderId` belongs to `context.userId`; your checkout must.
 
-## 11. Feature flag
+## 12. Feature flag
 
 `VOUCHER_ENABLED` defaults to **false**. `createVoucherModule` reads it unless
 you pass `config.enabled`. When disabled:
@@ -325,14 +545,14 @@ you pass `config.enabled`. When disabled:
 - every service method throws `VoucherError('VOUCHER_DISABLED')`
 - checkout glue catches it and places the order without a voucher
 
-## 12. Rollback
+## 13. Rollback
 
 1. Set `VOUCHER_ENABLED=false`, redeploy. Instant, no data loss.
 2. Revert the merge commit on `main` and open another PR.
 3. Leave `voucher_` tables alone; they do not affect existing features.
 4. Drop them only if required — this deletes redemption history.
 
-## 13. Known limits
+## 14. Known limits
 
 - One voucher per order (enforced by a unique `order_id`); the `stackable` flag
   only changes the `NOT_STACKABLE` validation reason.
