@@ -10,6 +10,20 @@ import { config } from './config';
 
 const admin: AuthActor = { userId: 'seed-script', isAdmin: true };
 
+/** A year from the moment the seed runs, so the demo offer stays valid. */
+const oneYearFromNow = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+
+export const BLUE_LIGHT_CARD = 'BLUE_LIGHT_CARD';
+
+/** Codes supplied for individual Blue Light Card members (single use each). */
+export const blcUniqueCodes = [
+  'BLC-U-0001',
+  'BLC-U-0002',
+  'BLC-U-0003',
+  'BLC-U-0004',
+  'BLC-U-0005',
+];
+
 /** Demo vouchers. Codes and rules match what the README and frontend describe. */
 export const seedVouchers: CreateVoucherInput[] = [
   {
@@ -90,9 +104,35 @@ export const seedVouchers: CreateVoucherInput[] = [
     startsAt: '2025-01-01T00:00:00.000Z',
     createdBy: 'seed-script',
   },
+  {
+    // Shared Blue Light Card offer: one code, every verified member may use it
+    // once. Blue Light Card does the cardholder verification; this shop only
+    // honours the code.
+    code: 'BLC10',
+    campaign: BLUE_LIGHT_CARD,
+    name: 'Blue Light Card: 10% off',
+    description: '10% off, capped at £50, once per member. GBP amounts are in pence.',
+    type: 'PERCENTAGE',
+    value: 10,
+    maxDiscountAmount: 5000,
+    usageLimitPerUser: 1,
+    currency: 'GBP',
+    status: 'ACTIVE',
+    startsAt: '2025-01-01T00:00:00.000Z',
+    expiresAt: oneYearFromNow,
+    createdBy: 'seed-script',
+  },
 ];
 
-export async function seed(pool: Pool): Promise<{ created: string[]; skipped: string[] }> {
+export interface SeedResult {
+  created: string[];
+  skipped: string[];
+  imported: string[];
+  duplicates: string[];
+  invalid: Array<{ code: string; reason: string }>;
+}
+
+export async function seed(pool: Pool): Promise<SeedResult> {
   const repository = createPostgresVoucherRepository(pool);
   const service = createVoucherService({
     repository,
@@ -112,7 +152,36 @@ export async function seed(pool: Pool): Promise<{ created: string[]; skipped: st
     created.push(saved.code);
   }
 
-  return { created, skipped };
+  // Unique member codes go through the same import path admins use, so the
+  // seed proves that path and is safe to run repeatedly.
+  const imported = await service.importCodes(
+    BLUE_LIGHT_CARD,
+    {
+      codes: blcUniqueCodes,
+      template: {
+        name: 'Blue Light Card member code',
+        description: 'Single-use code for one Blue Light Card member.',
+        type: 'PERCENTAGE',
+        value: 10,
+        maxDiscountAmount: 5000,
+        usageLimitTotal: 1,
+        usageLimitPerUser: 1,
+        currency: 'GBP',
+        status: 'ACTIVE',
+        startsAt: '2025-01-01T00:00:00.000Z',
+        expiresAt: oneYearFromNow,
+      },
+    },
+    admin,
+  );
+
+  return {
+    created,
+    skipped,
+    imported: imported.created.map((voucher) => voucher.code),
+    duplicates: imported.duplicates,
+    invalid: imported.invalid,
+  };
 }
 
 async function main(): Promise<void> {
@@ -123,6 +192,17 @@ async function main(): Promise<void> {
     console.log(`seeded: ${result.created.length > 0 ? result.created.join(', ') : 'nothing new'}`);
     if (result.skipped.length > 0) {
       console.log(`already present: ${result.skipped.join(', ')}`);
+    }
+    console.log(
+      `imported: ${result.imported.length > 0 ? result.imported.join(', ') : 'nothing new'}`,
+    );
+    if (result.duplicates.length > 0) {
+      console.log(`already present (import): ${result.duplicates.join(', ')}`);
+    }
+    if (result.invalid.length > 0) {
+      console.log(
+        `rejected: ${result.invalid.map((issue) => `${issue.code} (${issue.reason})`).join(', ')}`,
+      );
     }
   } finally {
     await pool.end();

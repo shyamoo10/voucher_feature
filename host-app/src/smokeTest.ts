@@ -49,7 +49,11 @@ async function call(
   };
 }
 
-function cart(totalMinor: number, categoryIds: string[] = ['electronics']) {
+function cart(
+  totalMinor: number,
+  categoryIds: string[] = ['electronics'],
+  currency = 'INR',
+) {
   return {
     items: [
       {
@@ -61,7 +65,30 @@ function cart(totalMinor: number, categoryIds: string[] = ['electronics']) {
     ],
     subtotal: totalMinor,
     shippingFee: 0,
-    currency: 'INR',
+    currency,
+  };
+}
+
+interface TextResponse {
+  status: number;
+  contentType: string;
+  disposition: string;
+  body: string;
+}
+
+async function callText(
+  path: string,
+  options: { admin?: boolean; userId?: string } = {},
+): Promise<TextResponse> {
+  const headers: Record<string, string> = { 'x-demo-user': options.userId ?? 'smoke-user-1' };
+  if (options.admin) headers['x-demo-admin'] = 'true';
+
+  const response = await fetch(`${API}${path}`, { headers });
+  return {
+    status: response.status,
+    contentType: response.headers.get('content-type') ?? '',
+    disposition: response.headers.get('content-disposition') ?? '',
+    body: await response.text(),
   };
 }
 
@@ -226,6 +253,116 @@ async function main(): Promise<void> {
     const gone = await call(`/admin/${voucher.id}`, { admin: true });
     check(gone.status === 404, 'deleted voucher is no longer readable');
   }
+
+  // --- Blue Light Card / campaign tools ------------------------------------
+
+  const gbpSmall = await call('/validate', {
+    method: 'POST',
+    body: { code: 'BLC10', cart: cart(2000, ['electronics'], 'GBP') },
+  });
+  check(gbpSmall.status === 200 && gbpSmall.body.valid === true, 'GBP voucher validates');
+  check(gbpSmall.body.discountAmount === 200, 'GBP 10% of 2000 pence is 200 pence');
+
+  const gbpLarge = await call('/validate', {
+    method: 'POST',
+    body: { code: 'BLC10', cart: cart(90000, ['electronics'], 'GBP') },
+  });
+  check(
+    gbpLarge.body.discountAmount === 5000,
+    'GBP 10% code is capped at 5000 pence',
+  );
+
+  const campaign = `SMOKE_${uniqueSuffix}`;
+  const importCodeA = `SMOKE-${uniqueSuffix}-A`;
+  const importCodeB = `SMOKE-${uniqueSuffix}-B`;
+  const imported = await call(`/admin/campaigns/${campaign}/import`, {
+    method: 'POST',
+    admin: true,
+    body: {
+      codes: [importCodeA, importCodeB, importCodeA.toLowerCase(), 'bad code!'],
+      template: {
+        name: 'Smoke campaign code',
+        type: 'PERCENTAGE',
+        value: 10,
+        maxDiscountAmount: 5000,
+        currency: 'GBP',
+        status: 'ACTIVE',
+        startsAt: '2025-01-01T00:00:00.000Z',
+      },
+    },
+  });
+  check(imported.status === 201, 'campaign import returns 201');
+  const importResult = imported.body as {
+    created?: Array<{ code: string; campaign: string; usageLimitTotal: number }>;
+    duplicates?: string[];
+    invalid?: Array<{ code: string }>;
+  };
+  check(importResult.created?.length === 2, 'campaign import creates the two valid codes');
+  check(
+    importResult.created?.every(
+      (voucher) => voucher.campaign === campaign && voucher.usageLimitTotal === 1,
+    ) === true,
+    'imported codes carry the campaign and default to single use',
+  );
+  check(importResult.duplicates?.length === 1, 'campaign import reports the duplicate code');
+  check(importResult.invalid?.length === 1, 'campaign import reports the invalid code');
+
+  const campaigns = await call('/admin/campaigns', { admin: true });
+  const campaignRows = (campaigns.body as {
+    campaigns?: Array<{
+      campaign: string;
+      totalCodes: number;
+      unusedCodes: number;
+      activeCodes: number;
+      redeemed: number;
+      released: number;
+      totalDiscountAmount: number;
+    }>;
+  }).campaigns;
+  check(campaigns.status === 200, 'campaign list returns 200');
+  const smokeCampaign = campaignRows?.find((row) => row.campaign === campaign);
+  check(smokeCampaign?.totalCodes === 2, 'campaign list counts the imported codes');
+  check(smokeCampaign?.unusedCodes === 2, 'campaign list counts unused codes');
+  check(smokeCampaign?.activeCodes === 2, 'campaign list counts active codes');
+  check(
+    smokeCampaign?.redeemed === 0 &&
+      smokeCampaign?.released === 0 &&
+      smokeCampaign?.totalDiscountAmount === 0,
+    'campaign list reports no redemptions yet',
+  );
+
+  const codesCsv = await callText(`/admin/campaigns/${campaign}/codes.csv`, { admin: true });
+  check(codesCsv.status === 200, 'campaign codes CSV returns 200');
+  check(codesCsv.contentType.includes('text/csv'), 'campaign codes CSV is text/csv');
+  check(
+    codesCsv.disposition.includes('attachment') && codesCsv.disposition.includes('.csv'),
+    'campaign codes CSV is an attachment',
+  );
+  check(
+    codesCsv.body.split('\r\n')[0] ===
+      'code,status,usageLimitTotal,usageLimitPerUser,expiresAt,redemptions',
+    'campaign codes CSV has the expected header',
+  );
+  check(
+    codesCsv.body.includes(importCodeA) && codesCsv.body.includes(importCodeB),
+    'campaign codes CSV lists both imported codes',
+  );
+
+  const redemptionsCsv = await callText(`/admin/campaigns/${campaign}/redemptions.csv`, {
+    admin: true,
+  });
+  check(redemptionsCsv.status === 200, 'campaign redemptions CSV returns 200');
+  check(redemptionsCsv.contentType.includes('text/csv'), 'campaign redemptions CSV is text/csv');
+  check(
+    redemptionsCsv.disposition.includes('attachment') &&
+      redemptionsCsv.disposition.includes('.csv'),
+    'campaign redemptions CSV is an attachment',
+  );
+  check(
+    redemptionsCsv.body.split('\r\n')[0] ===
+      'code,orderId,userId,discountAmount,currency,status,createdAt,releasedAt',
+    'campaign redemptions CSV has the expected header',
+  );
 
   if (failures.length > 0) {
     console.error(`\n${failures.length} check(s) failed:`);
