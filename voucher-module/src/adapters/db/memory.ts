@@ -10,6 +10,9 @@ import type {
   VoucherUpdate,
 } from '../../core/ports';
 import type {
+  CampaignCodeRow,
+  CampaignRedemptionRow,
+  CampaignSummary,
   Redemption,
   RedemptionStats,
   UsageCounts,
@@ -120,6 +123,11 @@ export function createMemoryVoucherRepository(seed: MemoryRepositorySeed = {}): 
         .filter((voucher) => (filter.includeDeleted ? true : voucher.deletedAt === null))
         .filter((voucher) => (filter.status ? voucher.status === filter.status : true))
         .filter((voucher) => (filter.type ? voucher.type === filter.type : true))
+        .filter((voucher) =>
+          filter.campaign
+            ? voucher.campaign === filter.campaign.trim().toUpperCase()
+            : true,
+        )
         .filter((voucher) =>
           search
             ? voucher.code.toLowerCase().includes(search) ||
@@ -274,6 +282,90 @@ export function createMemoryVoucherRepository(seed: MemoryRepositorySeed = {}): 
         total: reserved + redeemed,
         totalDiscountAmount,
       };
+    },
+
+    async campaignSummaries(): Promise<CampaignSummary[]> {
+      const summaries = new Map<string, CampaignSummary>();
+      for (const voucher of vouchers.values()) {
+        if (voucher.deletedAt !== null || voucher.campaign === null) continue;
+        let summary = summaries.get(voucher.campaign);
+        if (!summary) {
+          summary = {
+            campaign: voucher.campaign,
+            totalCodes: 0,
+            unusedCodes: 0,
+            redeemed: 0,
+            released: 0,
+            activeCodes: 0,
+            totalDiscountAmount: 0,
+          };
+          summaries.set(voucher.campaign, summary);
+        }
+
+        let active = 0;
+        let released = 0;
+        let discount = 0;
+        for (const redemption of redemptions.values()) {
+          if (redemption.voucherId !== voucher.id) continue;
+          if (awaitingStatus(redemption.status)) {
+            active += 1;
+            discount += redemption.discountAmount;
+          } else {
+            released += 1;
+          }
+        }
+
+        summary.totalCodes += 1;
+        if (voucher.status === 'ACTIVE') summary.activeCodes += 1;
+        if (active === 0) summary.unusedCodes += 1;
+        summary.redeemed += active;
+        summary.released += released;
+        summary.totalDiscountAmount += discount;
+      }
+      return [...summaries.values()].sort((a, b) =>
+        a.campaign < b.campaign ? -1 : a.campaign > b.campaign ? 1 : 0,
+      );
+    },
+
+    async campaignCodeRows(campaign: string): Promise<CampaignCodeRow[]> {
+      const normalized = campaign.trim().toUpperCase();
+      return [...vouchers.values()]
+        .filter((voucher) => voucher.deletedAt === null && voucher.campaign === normalized)
+        .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+        .map((voucher) => {
+          let count = 0;
+          for (const redemption of redemptions.values()) {
+            if (redemption.voucherId === voucher.id) count += 1;
+          }
+          return {
+            code: voucher.code,
+            status: voucher.status,
+            usageLimitTotal: voucher.usageLimitTotal,
+            usageLimitPerUser: voucher.usageLimitPerUser,
+            expiresAt: voucher.expiresAt,
+            redemptions: count,
+          };
+        });
+    },
+
+    async campaignRedemptionRows(campaign: string): Promise<CampaignRedemptionRow[]> {
+      const normalized = campaign.trim().toUpperCase();
+      return [...redemptions.values()]
+        .filter((redemption) => vouchers.get(redemption.voucherId)?.campaign === normalized)
+        .sort((a, b) => {
+          if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+          return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+        })
+        .map((redemption) => ({
+          code: vouchers.get(redemption.voucherId)?.code ?? '',
+          orderId: redemption.orderId,
+          userId: redemption.userId,
+          discountAmount: redemption.discountAmount,
+          currency: redemption.currency,
+          status: redemption.status,
+          createdAt: redemption.createdAt,
+          releasedAt: redemption.releasedAt,
+        }));
     },
   };
 }

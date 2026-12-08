@@ -39,6 +39,8 @@ export interface Voucher {
   id: string;
   /** Stored upper-cased; lookups are case-insensitive. */
   code: string;
+  /** Optional partner campaign label (e.g. BLUE_LIGHT_CARD), stored upper-cased. */
+  campaign: string | null;
   name: string;
   description: string | null;
   type: VoucherType;
@@ -116,6 +118,47 @@ export interface RedemptionStats {
   redeemed: number;
   released: number;
   totalDiscountAmount: number;
+}
+
+/** One row of the admin campaign report. */
+export interface CampaignSummary {
+  campaign: string;
+  /** Vouchers in the campaign that are not soft-deleted. */
+  totalCodes: number;
+  /** Vouchers with no RESERVED or REDEEMED redemption.
+   * That is "never used", not "no redemption history": a released
+   * redemption frees the code again. */
+  unusedCodes: number;
+  /** Redemptions currently consuming quota (RESERVED + REDEEMED). */
+  redeemed: number;
+  released: number;
+  /** Vouchers whose status is ACTIVE. */
+  activeCodes: number;
+  /** Sum of discount_amount on RESERVED + REDEEMED redemptions, minor units. */
+  totalDiscountAmount: number;
+}
+
+/** One row of the campaign codes CSV export. */
+export interface CampaignCodeRow {
+  code: string;
+  status: VoucherStatus;
+  usageLimitTotal: number | null;
+  usageLimitPerUser: number | null;
+  expiresAt: string | null;
+  /** All redemption rows for this code, including released ones. */
+  redemptions: number;
+}
+
+/** One row of the campaign redemptions CSV export. */
+export interface CampaignRedemptionRow {
+  code: string;
+  orderId: string;
+  userId: string;
+  discountAmount: number;
+  currency: string;
+  status: RedemptionStatus;
+  createdAt: string;
+  releasedAt: string | null;
 }
 
 /** Compact voucher view safe to return to a storefront. */

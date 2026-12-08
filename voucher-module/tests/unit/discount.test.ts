@@ -45,6 +45,34 @@ describe('computeDiscount', () => {
     expect(result.finalTotal).toBe(750);
   });
 
+  it('caps a 10% GBP code at 5000 pence on a 2000 pence cart', () => {
+    const result = computeDiscount(
+      voucher({ value: 10, maxDiscountAmount: 5000 }),
+      cart({
+        items: [{ productId: 'p1', quantity: 1, unitPrice: 2000 }],
+        shippingFee: 0,
+        currency: 'GBP',
+      }),
+    );
+    // 10% of 2000 is 200, well below the cap.
+    expect(result.discountAmount).toBe(200);
+    expect(result.finalTotal).toBe(1800);
+  });
+
+  it('caps a 10% GBP code at 5000 pence on a 90000 pence cart', () => {
+    const result = computeDiscount(
+      voucher({ value: 10, maxDiscountAmount: 5000 }),
+      cart({
+        items: [{ productId: 'p1', quantity: 1, unitPrice: 90000 }],
+        shippingFee: 0,
+        currency: 'GBP',
+      }),
+    );
+    // 10% of 90000 is 9000, so the 5000 pence cap applies.
+    expect(result.discountAmount).toBe(5000);
+    expect(result.finalTotal).toBe(85000);
+  });
+
   it('ignores products excluded from the voucher', () => {
     const result = computeDiscount(
       voucher({ value: 100, eligibility: { ...noRestrictions, excludedProductIds: ['p2'] } }),

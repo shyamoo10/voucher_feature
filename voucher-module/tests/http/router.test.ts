@@ -298,6 +298,7 @@ describe('express adapter', () => {
           code: undefined,
           count: 3,
           prefix: 'BULK-',
+          campaign: 'blue_light_card',
         }),
       });
       expect(response.status).toBe(201);
@@ -306,6 +307,111 @@ describe('express adapter', () => {
       expect(vouchers.every((voucher: { code: string }) => voucher.code.startsWith('BULK-'))).toBe(
         true,
       );
+      expect(
+        vouchers.every(
+          (voucher: { campaign: string; usageLimitTotal: number }) =>
+            voucher.campaign === 'BLUE_LIGHT_CARD' && voucher.usageLimitTotal === 1,
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('imports a campaign, reports it and exports both CSVs', async () => {
+    const { app } = buildApp();
+    await withServer(app, async (baseUrl) => {
+      const imported = await fetch(`${baseUrl}/admin/campaigns/BLUE_LIGHT_CARD/import`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          codes: ['blc-u-1', 'BLC-U-1', 'bad code!', 'BLC-U-2'],
+          template: {
+            name: 'Blue Light Card member code',
+            type: 'PERCENTAGE',
+            value: 10,
+            maxDiscountAmount: 5000,
+            currency: 'GBP',
+            status: 'ACTIVE',
+            startsAt: '2026-01-01T00:00:00.000Z',
+            usageLimitPerUser: 1,
+          },
+        }),
+      });
+      expect(imported.status).toBe(201);
+      const result = await imported.json();
+      expect(result.created.map((voucher: { code: string }) => voucher.code)).toEqual([
+        'BLC-U-1',
+        'BLC-U-2',
+      ]);
+      expect(result.duplicates).toEqual(['BLC-U-1']);
+      expect(result.invalid).toHaveLength(1);
+      expect(
+        result.created.every(
+          (voucher: { campaign: string; usageLimitTotal: number }) =>
+            voucher.campaign === 'BLUE_LIGHT_CARD' && voucher.usageLimitTotal === 1,
+        ),
+      ).toBe(true);
+
+      const campaigns = await fetch(`${baseUrl}/admin/campaigns`, { headers: headers() });
+      expect(campaigns.status).toBe(200);
+      const { campaigns: list } = await campaigns.json();
+      expect(list[0]).toMatchObject({
+        campaign: 'BLUE_LIGHT_CARD',
+        totalCodes: 2,
+        unusedCodes: 2,
+        activeCodes: 2,
+        redeemed: 0,
+        released: 0,
+        totalDiscountAmount: 0,
+      });
+
+      const gbpCart = {
+        items: [{ productId: 'p1', quantity: 1, unitPrice: 2000 }],
+        shippingFee: 0,
+        currency: 'GBP',
+      };
+      const validated = await fetch(`${baseUrl}/validate`, {
+        method: 'POST',
+        headers: customerHeaders('member-1'),
+        body: JSON.stringify({ code: 'blc-u-1', cart: gbpCart }),
+      });
+      const validation = await validated.json();
+      expect(validation.valid).toBe(true);
+      expect(validation.discountAmount).toBe(200);
+
+      const redeemed = await fetch(`${baseUrl}/redeem`, {
+        method: 'POST',
+        headers: customerHeaders('=member'),
+        body: JSON.stringify({ code: 'BLC-U-1', orderId: '=1+1', cart: gbpCart }),
+      });
+      expect(redeemed.status).toBe(201);
+
+      const codesCsv = await fetch(`${baseUrl}/admin/campaigns/BLUE_LIGHT_CARD/codes.csv`, {
+        headers: headers(),
+      });
+      expect(codesCsv.status).toBe(200);
+      expect(codesCsv.headers.get('content-type')).toContain('text/csv');
+      expect(codesCsv.headers.get('content-disposition')).toContain('attachment');
+      const codesBody = await codesCsv.text();
+      expect(codesBody.split('\r\n')[0]).toBe(
+        'code,status,usageLimitTotal,usageLimitPerUser,expiresAt,redemptions',
+      );
+      expect(codesBody).toContain('BLC-U-1');
+      expect(codesBody).toContain('BLC-U-2');
+
+      const redemptionsCsv = await fetch(
+        `${baseUrl}/admin/campaigns/BLUE_LIGHT_CARD/redemptions.csv`,
+        { headers: headers() },
+      );
+      expect(redemptionsCsv.status).toBe(200);
+      expect(redemptionsCsv.headers.get('content-type')).toContain('text/csv');
+      expect(redemptionsCsv.headers.get('content-disposition')).toContain('attachment');
+      const redemptionsBody = await redemptionsCsv.text();
+      expect(redemptionsBody.split('\r\n')[0]).toBe(
+        'code,orderId,userId,discountAmount,currency,status,createdAt,releasedAt',
+      );
+      expect(redemptionsBody).toContain("'=1+1");
+      expect(redemptionsBody).toContain("'=member");
+      expect(redemptionsBody).toContain('BLC-U-1');
     });
   });
 });

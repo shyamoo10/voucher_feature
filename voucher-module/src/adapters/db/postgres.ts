@@ -10,6 +10,9 @@ import type {
   VoucherUpdate,
 } from '../../core/ports';
 import type {
+  CampaignCodeRow,
+  CampaignRedemptionRow,
+  CampaignSummary,
   Redemption,
   RedemptionStats,
   UsageCounts,
@@ -21,6 +24,7 @@ import { VOUCHER_MIGRATIONS_TABLE, voucherModuleMigrations } from '../../migrati
 interface VoucherRow extends QueryResultRow {
   id: string;
   code: string;
+  campaign: string | null;
   name: string;
   description: string | null;
   type: Voucher['type'];
@@ -77,6 +81,7 @@ export function rowToVoucher(row: VoucherRow): Voucher {
   return {
     id: row.id,
     code: row.code,
+    campaign: row.campaign,
     name: row.name,
     description: row.description,
     type: row.type,
@@ -139,6 +144,7 @@ const COLUMN_BY_FIELD: Record<keyof VoucherUpdate, string> = {
   eligibility: 'eligibility',
   stackable: 'stackable',
   currency: 'currency',
+  campaign: 'campaign',
 };
 
 /**
@@ -192,6 +198,10 @@ function buildWhere(filter: VoucherListFilter): { where: string; params: unknown
   if (filter.search) {
     params.push(`%${filter.search}%`);
     clauses.push(`(code ILIKE $${params.length} OR name ILIKE $${params.length})`);
+  }
+  if (filter.campaign) {
+    params.push(filter.campaign.trim().toUpperCase());
+    clauses.push(`campaign = $${params.length}`);
   }
 
   return {
@@ -267,10 +277,10 @@ export function createPostgresVoucherRepository(pool: Pool): VoucherRepository {
              id, code, name, description, type, value, max_discount_amount,
              min_order_amount, starts_at, expires_at, status, usage_limit_total,
              usage_limit_per_user, eligibility, stackable, currency, created_by,
-             created_at, updated_at
+             created_at, updated_at, campaign
            ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-             $14::jsonb, $15, $16, $17, $18, $19
+             $14::jsonb, $15, $16, $17, $18, $19, $20
            ) RETURNING *`,
           [
             voucher.id,
@@ -292,6 +302,7 @@ export function createPostgresVoucherRepository(pool: Pool): VoucherRepository {
             voucher.createdBy,
             voucher.createdAt,
             voucher.updatedAt,
+            voucher.campaign,
           ],
         );
         return rowToVoucher(result.rows[0] as VoucherRow);
@@ -587,6 +598,108 @@ export function createPostgresVoucherRepository(pool: Pool): VoucherRepository {
         total: reserved + redeemed,
         totalDiscountAmount: row?.total_discount_amount ?? 0,
       };
+    },
+
+    async campaignSummaries(): Promise<CampaignSummary[]> {
+      const result = await pool.query<{
+        campaign: string;
+        total_codes: number;
+        unused_codes: number;
+        redeemed: number;
+        released: number;
+        active_codes: number;
+        total_discount_amount: number;
+      }>(
+        `SELECT
+           v.campaign,
+           COUNT(*)::int AS total_codes,
+           COUNT(*) FILTER (WHERE COALESCE(r.active_count, 0) = 0)::int AS unused_codes,
+           COALESCE(SUM(r.active_count), 0)::int AS redeemed,
+           COALESCE(SUM(r.released_count), 0)::int AS released,
+           COUNT(*) FILTER (WHERE v.status = 'ACTIVE')::int AS active_codes,
+           COALESCE(SUM(r.active_discount), 0)::int AS total_discount_amount
+         FROM voucher_vouchers v
+         LEFT JOIN (
+           SELECT voucher_id,
+                  COUNT(*) FILTER (WHERE status IN ('RESERVED', 'REDEEMED'))::int AS active_count,
+                  COUNT(*) FILTER (WHERE status = 'RELEASED')::int AS released_count,
+                  COALESCE(SUM(discount_amount) FILTER (WHERE status IN ('RESERVED', 'REDEEMED')), 0)::int AS active_discount
+             FROM voucher_redemptions
+            GROUP BY voucher_id
+         ) r ON r.voucher_id = v.id
+        WHERE v.campaign IS NOT NULL AND v.deleted_at IS NULL
+        GROUP BY v.campaign
+        ORDER BY v.campaign`,
+      );
+      return result.rows.map((row) => ({
+        campaign: row.campaign,
+        totalCodes: row.total_codes,
+        unusedCodes: row.unused_codes,
+        redeemed: row.redeemed,
+        released: row.released,
+        activeCodes: row.active_codes,
+        totalDiscountAmount: row.total_discount_amount,
+      }));
+    },
+
+    async campaignCodeRows(campaign: string): Promise<CampaignCodeRow[]> {
+      const result = await pool.query<{
+        code: string;
+        status: Voucher['status'];
+        usage_limit_total: number | null;
+        usage_limit_per_user: number | null;
+        expires_at: Date | null;
+        redemptions: number;
+      }>(
+        `SELECT v.code, v.status, v.usage_limit_total, v.usage_limit_per_user,
+                v.expires_at, COUNT(r.id)::int AS redemptions
+           FROM voucher_vouchers v
+           LEFT JOIN voucher_redemptions r ON r.voucher_id = v.id
+          WHERE v.campaign = $1 AND v.deleted_at IS NULL
+          GROUP BY v.id
+          ORDER BY v.code`,
+        [campaign.trim().toUpperCase()],
+      );
+      return result.rows.map((row) => ({
+        code: row.code,
+        status: row.status,
+        usageLimitTotal: row.usage_limit_total === null ? null : Number(row.usage_limit_total),
+        usageLimitPerUser:
+          row.usage_limit_per_user === null ? null : Number(row.usage_limit_per_user),
+        expiresAt: toIso(row.expires_at),
+        redemptions: row.redemptions,
+      }));
+    },
+
+    async campaignRedemptionRows(campaign: string): Promise<CampaignRedemptionRow[]> {
+      const result = await pool.query<{
+        code: string;
+        order_id: string;
+        user_id: string;
+        discount_amount: number;
+        currency: string;
+        status: Redemption['status'];
+        created_at: Date;
+        released_at: Date | null;
+      }>(
+        `SELECT v.code, r.order_id, r.user_id, r.discount_amount, r.currency,
+                r.status, r.created_at, r.released_at
+           FROM voucher_redemptions r
+           JOIN voucher_vouchers v ON v.id = r.voucher_id
+          WHERE v.campaign = $1
+          ORDER BY r.created_at DESC, r.id DESC`,
+        [campaign.trim().toUpperCase()],
+      );
+      return result.rows.map((row) => ({
+        code: row.code,
+        orderId: row.order_id,
+        userId: row.user_id,
+        discountAmount: Number(row.discount_amount),
+        currency: row.currency,
+        status: row.status,
+        createdAt: toIso(row.created_at) as string,
+        releasedAt: toIso(row.released_at),
+      }));
     },
   };
 }

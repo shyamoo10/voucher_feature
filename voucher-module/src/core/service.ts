@@ -4,6 +4,9 @@ import { evaluateVoucher, toVoucherSummary } from './eligibility';
 import { failureToError, validationError, VoucherError } from './errors';
 import type {
   AuthActor,
+  CampaignCodeRow,
+  CampaignRedemptionRow,
+  CampaignSummary,
   Redemption,
   UsageCounts,
   ValidationResult,
@@ -13,6 +16,8 @@ import type {
 } from './types';
 import type {
   BulkGenerateInput,
+  CampaignImportInput,
+  CampaignImportResult,
   CreateVoucherInput,
   Paginated,
   RedeemInput,
@@ -24,7 +29,12 @@ import type {
   VoucherServiceDeps,
   VoucherUpdate,
 } from './ports';
-import { bulkGenerateSchema, voucherDefinitionSchema } from './validation';
+import {
+  bulkGenerateSchema,
+  campaignImportSchema,
+  campaignParamSchema,
+  voucherDefinitionSchema,
+} from './validation';
 import type { z } from 'zod';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -40,6 +50,13 @@ export function generateVoucherCode(length = 8): string {
 
 export function normalizeVoucherCode(code: string): string {
   return code.trim().toUpperCase();
+}
+
+const CODE_PATTERN = /^[A-Z0-9_-]{4,40}$/;
+
+/** Campaign labels are stored upper-cased, like codes. */
+export function normalizeCampaign(campaign: string): string {
+  return campaign.trim().toUpperCase();
 }
 
 function zodDetails(error: z.ZodError): Array<{ path: string; message: string }> {
@@ -111,6 +128,7 @@ export function createVoucherService(deps: VoucherServiceDeps): VoucherService {
     return {
       id: generateId(),
       code: normalizeVoucherCode(code),
+      campaign: parsed.campaign ?? null,
       name: parsed.name,
       description: parsed.description ?? null,
       type: parsed.type,
@@ -290,6 +308,7 @@ export function createVoucherService(deps: VoucherServiceDeps): VoucherService {
 
       const patch: VoucherUpdate = {
         code: parsed.data.code ? normalizeVoucherCode(parsed.data.code) : existing.code,
+        campaign: parsed.data.campaign ?? null,
         name: parsed.data.name,
         description: parsed.data.description ?? null,
         type: parsed.data.type,
@@ -384,9 +403,15 @@ export function createVoucherService(deps: VoucherServiceDeps): VoucherService {
           const code = normalizeVoucherCode(`${parsed.data.prefix ?? ''}${suffix}`);
           if (usedCodes.has(code)) continue;
 
+          // Codes generated for a campaign are single-use unless the caller
+          // says otherwise: one code belongs to one campaign recipient.
           const definition = voucherDefinitionSchema.safeParse({
             ...parsed.data,
             code,
+            usageLimitTotal:
+              parsed.data.campaign && parsed.data.usageLimitTotal == null
+                ? 1
+                : parsed.data.usageLimitTotal,
           });
           if (!definition.success) throw validationError(zodDetails(definition.error));
 
@@ -452,6 +477,93 @@ export function createVoucherService(deps: VoucherServiceDeps): VoucherService {
       }
 
       return available.sort((a, b) => a.minOrderAmount - b.minOrderAmount);
+    },
+
+    async listCampaigns(actor: AuthActor): Promise<CampaignSummary[]> {
+      assertEnabled();
+      assertAdmin(actor);
+      return repository.campaignSummaries();
+    },
+
+    async campaignCodeRows(campaign: string, actor: AuthActor): Promise<CampaignCodeRow[]> {
+      assertEnabled();
+      assertAdmin(actor);
+      const parsed = campaignParamSchema.safeParse(campaign);
+      if (!parsed.success) throw validationError(zodDetails(parsed.error));
+      return repository.campaignCodeRows(parsed.data);
+    },
+
+    async campaignRedemptionRows(
+      campaign: string,
+      actor: AuthActor,
+    ): Promise<CampaignRedemptionRow[]> {
+      assertEnabled();
+      assertAdmin(actor);
+      const parsed = campaignParamSchema.safeParse(campaign);
+      if (!parsed.success) throw validationError(zodDetails(parsed.error));
+      return repository.campaignRedemptionRows(parsed.data);
+    },
+
+    async importCodes(
+      campaign: string,
+      input: CampaignImportInput,
+      actor: AuthActor,
+    ): Promise<CampaignImportResult> {
+      assertEnabled();
+      assertAdmin(actor);
+      const parsed = campaignImportSchema.safeParse({ ...input, campaign });
+      if (!parsed.success) throw validationError(zodDetails(parsed.error));
+
+      const now = clock();
+      const created: Voucher[] = [];
+      const duplicates: string[] = [];
+      const invalid: Array<{ code: string; reason: string }> = [];
+      const seen = new Set<string>();
+
+      for (const raw of parsed.data.codes) {
+        const code = normalizeVoucherCode(raw);
+        if (!CODE_PATTERN.test(code)) {
+          invalid.push({
+            code,
+            reason: 'Code must be 4-40 characters using A-Z, 0-9, dash and underscore',
+          });
+          continue;
+        }
+        if (seen.has(code)) {
+          duplicates.push(code);
+          continue;
+        }
+        seen.add(code);
+
+        const existing = await repository.findByCode(code);
+        if (existing) {
+          duplicates.push(code);
+          continue;
+        }
+
+        const definition = voucherDefinitionSchema.safeParse({
+          ...parsed.data.template,
+          code,
+          campaign: parsed.data.campaign,
+        });
+        if (!definition.success) throw validationError(zodDetails(definition.error));
+
+        try {
+          created.push(
+            await repository.create(persistableVoucher(definition.data, code, actor, now)),
+          );
+        } catch (error) {
+          // A concurrent import may have taken the code between the lookup and
+          // the insert; report it like any other duplicate instead of failing.
+          if (error instanceof VoucherError && error.code === 'CODE_TAKEN') {
+            duplicates.push(code);
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      return { created, duplicates, invalid };
     },
   };
 }

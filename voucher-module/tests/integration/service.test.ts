@@ -270,4 +270,134 @@ describe('voucher service integration', () => {
     await service.activate(created.id, admin);
     expect((await service.validate({ code: 'SAVE10', context: context() })).valid).toBe(true);
   });
+
+  it('creates and validates a GBP voucher with pence amounts', async () => {
+    const service = build();
+    await service.create(
+      {
+        ...activeVoucher,
+        code: 'BLC-GBP',
+        currency: 'GBP',
+        maxDiscountAmount: 5000,
+      },
+      admin,
+    );
+
+    const gbpContext = (unitPrice: number): VoucherContext => ({
+      userId: 'blc-member',
+      isFirstOrder: false,
+      cart: {
+        items: [{ productId: 'p1', quantity: 1, unitPrice }],
+        shippingFee: 0,
+        currency: 'GBP',
+      },
+    });
+
+    const small = await service.validate({ code: 'BLC-GBP', context: gbpContext(2000) });
+    expect(small.valid).toBe(true);
+    expect(small.discountAmount).toBe(200);
+    expect(small.finalTotal).toBe(1800);
+
+    const large = await service.validate({ code: 'BLC-GBP', context: gbpContext(90000) });
+    expect(large.valid).toBe(true);
+    expect(large.discountAmount).toBe(5000);
+    expect(large.finalTotal).toBe(85000);
+  });
+
+  it('lets every user redeem a shared code once when the per-user limit is 1', async () => {
+    const service = build();
+    await service.create(
+      { ...activeVoucher, code: 'BLC10', usageLimitPerUser: 1 },
+      admin,
+    );
+
+    await service.redeem({
+      code: 'BLC10',
+      orderId: 'order-a1',
+      context: context({ userId: 'member-a' }),
+    });
+    await expect(
+      service.redeem({
+        code: 'BLC10',
+        orderId: 'order-a2',
+        context: context({ userId: 'member-a' }),
+      }),
+    ).rejects.toMatchObject({ code: 'USER_LIMIT_REACHED' });
+
+    const otherMember = await service.redeem({
+      code: 'BLC10',
+      orderId: 'order-b1',
+      context: context({ userId: 'member-b' }),
+    });
+    expect(otherMember.redemption.status).toBe('REDEEMED');
+  });
+
+  it('redeems a unique single-use code once and rejects the next order', async () => {
+    const service = build();
+    await service.create(
+      { ...activeVoucher, code: 'BLC-U1', usageLimitTotal: 1 },
+      admin,
+    );
+
+    const first = await service.redeem({
+      code: 'BLC-U1',
+      orderId: 'unique-order-1',
+      context: context({ userId: 'member-a' }),
+    });
+    expect(first.redemption.status).toBe('REDEEMED');
+
+    await expect(
+      service.redeem({
+        code: 'BLC-U1',
+        orderId: 'unique-order-2',
+        context: context({ userId: 'member-b' }),
+      }),
+    ).rejects.toMatchObject({ code: 'USAGE_LIMIT_REACHED' });
+  });
+
+  it('makes a unique code usable again after release', async () => {
+    const service = build();
+    await service.create(
+      { ...activeVoucher, code: 'BLC-RELEASE', usageLimitTotal: 1 },
+      admin,
+    );
+
+    await service.redeem({
+      code: 'BLC-RELEASE',
+      orderId: 'cancelled-order',
+      context: context({ userId: 'member-a' }),
+    });
+    const released = await service.release({ orderId: 'cancelled-order' });
+    expect(released.released).toBe(true);
+
+    const retried = await service.redeem({
+      code: 'BLC-RELEASE',
+      orderId: 'replacement-order',
+      context: context({ userId: 'member-a' }),
+    });
+    expect(retried.redemption.status).toBe('REDEEMED');
+  });
+
+  it('does not double count when the same order redeems twice', async () => {
+    const service = build();
+    const created = await service.create(
+      { ...activeVoucher, code: 'BLC-ONCE-ORDER' },
+      admin,
+    );
+
+    const first = await service.redeem({
+      code: 'BLC-ONCE-ORDER',
+      orderId: 'same-order',
+      context: context(),
+    });
+    const second = await service.redeem({
+      code: 'BLC-ONCE-ORDER',
+      orderId: 'same-order',
+      context: context(),
+    });
+
+    expect(second.redemption.id).toBe(first.redemption.id);
+    const detail = await service.get(created.id, admin);
+    expect(detail.stats.total).toBe(1);
+  });
 });

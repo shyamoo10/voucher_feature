@@ -1,5 +1,8 @@
 import type {
   AuthActor,
+  CampaignCodeRow,
+  CampaignRedemptionRow,
+  CampaignSummary,
   Cart,
   Redemption,
   RedemptionStats,
@@ -14,6 +17,8 @@ export interface VoucherListFilter {
   search?: string;
   status?: VoucherStatus;
   type?: VoucherType;
+  /** Exact partner campaign label, matched case-insensitively. */
+  campaign?: string;
   page: number;
   pageSize: number;
   includeDeleted?: boolean;
@@ -31,6 +36,7 @@ export type VoucherUpdate = Partial<
   Pick<
     Voucher,
     | 'code'
+    | 'campaign'
     | 'name'
     | 'description'
     | 'type'
@@ -96,6 +102,12 @@ export interface VoucherRepository {
   release(orderId: string, now: Date): Promise<ReleaseOutcome>;
   listRedemptions(voucherId: string, page: number, pageSize: number): Promise<Paginated<Redemption>>;
   stats(voucherId: string): Promise<RedemptionStats>;
+  /** One row per non-empty campaign, aggregated over its vouchers. */
+  campaignSummaries(): Promise<CampaignSummary[]>;
+  /** Every non-deleted voucher in a campaign, ordered by code. */
+  campaignCodeRows(campaign: string): Promise<CampaignCodeRow[]>;
+  /** Every redemption in a campaign (including released ones), newest first. */
+  campaignRedemptionRows(campaign: string): Promise<CampaignRedemptionRow[]>;
 }
 
 export interface VoucherModuleConfig {
@@ -131,6 +143,7 @@ export interface ValidationInput {
 
 export interface CreateVoucherInput {
   code?: string;
+  campaign?: string | null;
   name: string;
   description?: string | null;
   type: VoucherType;
@@ -161,6 +174,42 @@ export interface VoucherDetail {
   stats: RedemptionStats;
 }
 
+/** Template applied to every code in one POST /admin/campaigns/:campaign/import. */
+export interface CampaignImportTemplate {
+  name: string;
+  description?: string | null;
+  type: VoucherType;
+  value: number;
+  maxDiscountAmount?: number | null;
+  minOrderAmount?: number;
+  startsAt?: string;
+  expiresAt?: string | null;
+  status: VoucherStatus;
+  /** Defaults to 1, so imported partner codes are single-use unless stated. */
+  usageLimitTotal?: number | null;
+  usageLimitPerUser?: number | null;
+  currency: string;
+  eligibility?: Partial<Voucher['eligibility']>;
+  stackable?: boolean;
+}
+
+export interface CampaignImportInput {
+  codes: string[];
+  template: CampaignImportTemplate;
+}
+
+export interface CampaignImportIssue {
+  code: string;
+  reason: string;
+}
+
+export interface CampaignImportResult {
+  created: Voucher[];
+  /** Normalised codes already present in the database (or repeated in the request). */
+  duplicates: string[];
+  invalid: CampaignImportIssue[];
+}
+
 export interface VoucherService {
   validate(input: ValidationInput): Promise<import('./types').ValidationResult>;
   redeem(input: RedeemInput): Promise<import('./types').RedeemResult>;
@@ -180,4 +229,12 @@ export interface VoucherService {
     actor: AuthActor,
   ): Promise<Paginated<Redemption>>;
   listAvailable(context: RedeemInput['context']): Promise<import('./types').VoucherSummary[]>;
+  listCampaigns(actor: AuthActor): Promise<CampaignSummary[]>;
+  campaignCodeRows(campaign: string, actor: AuthActor): Promise<CampaignCodeRow[]>;
+  campaignRedemptionRows(campaign: string, actor: AuthActor): Promise<CampaignRedemptionRow[]>;
+  importCodes(
+    campaign: string,
+    input: CampaignImportInput,
+    actor: AuthActor,
+  ): Promise<CampaignImportResult>;
 }

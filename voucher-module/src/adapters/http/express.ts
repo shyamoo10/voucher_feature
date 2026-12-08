@@ -6,6 +6,7 @@ import type { AuthActor, VoucherContext } from '../../core/types';
 import {
   availableQuerySchema,
   bulkGenerateSchema,
+  campaignImportBodySchema,
   cartSchema,
   listQuerySchema,
   paginationQuerySchema,
@@ -70,6 +71,30 @@ function parseCartJson(raw: string): VoucherContext['cart'] {
   return parseOrThrow(cartSchema, parsed);
 }
 
+/**
+ * One CSV cell. A leading =, +, - or @ is prefixed with a single quote so a
+ * spreadsheet treats partner-supplied text as text, not as a formula.
+ */
+function csvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function csvDocument(header: string[], rows: unknown[][]): string {
+  return `${[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
+}
+
+function safeFileNamePart(value: string): string {
+  return value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+}
+
+function sendCsv(res: Response, filename: string, body: string): void {
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(body);
+}
+
 export function createVoucherRouter(options: VoucherRouterOptions): Router {
   const router = Router();
   const { service } = options;
@@ -112,6 +137,7 @@ export function createVoucherRouter(options: VoucherRouterOptions): Router {
           search: query.search,
           status: query.status,
           type: query.type,
+          campaign: query.campaign,
           page: query.page,
           pageSize: query.pageSize,
           includeDeleted: query.includeDeleted,
@@ -119,6 +145,83 @@ export function createVoucherRouter(options: VoucherRouterOptions): Router {
         actor,
       );
       res.json(page);
+    }),
+  );
+
+  // Campaign routes are registered before `/admin/:id`, otherwise Express
+  // would match `/admin/campaigns` as a voucher id.
+
+  router.get(
+    '/admin/campaigns',
+    wrap(async (req, res) => {
+      const actor = await requireAdmin(req);
+      res.json({ campaigns: await service.listCampaigns(actor) });
+    }),
+  );
+
+  router.post(
+    '/admin/campaigns/:campaign/import',
+    wrap(async (req, res) => {
+      const actor = await requireAdmin(req);
+      const body = parseOrThrow(campaignImportBodySchema, req.body);
+      res.status(201).json(await service.importCodes(req.params.campaign, body, actor));
+    }),
+  );
+
+  router.get(
+    '/admin/campaigns/:campaign/codes.csv',
+    wrap(async (req, res) => {
+      const actor = await requireAdmin(req);
+      const rows = await service.campaignCodeRows(req.params.campaign, actor);
+      sendCsv(
+        res,
+        `campaign-${safeFileNamePart(req.params.campaign)}-codes.csv`,
+        csvDocument(
+          ['code', 'status', 'usageLimitTotal', 'usageLimitPerUser', 'expiresAt', 'redemptions'],
+          rows.map((row) => [
+            row.code,
+            row.status,
+            row.usageLimitTotal,
+            row.usageLimitPerUser,
+            row.expiresAt,
+            row.redemptions,
+          ]),
+        ),
+      );
+    }),
+  );
+
+  router.get(
+    '/admin/campaigns/:campaign/redemptions.csv',
+    wrap(async (req, res) => {
+      const actor = await requireAdmin(req);
+      const rows = await service.campaignRedemptionRows(req.params.campaign, actor);
+      sendCsv(
+        res,
+        `campaign-${safeFileNamePart(req.params.campaign)}-redemptions.csv`,
+        csvDocument(
+          [
+            'code',
+            'orderId',
+            'userId',
+            'discountAmount',
+            'currency',
+            'status',
+            'createdAt',
+            'releasedAt',
+          ],
+          rows.map((row) => [
+            row.code,
+            row.orderId,
+            row.userId,
+            row.discountAmount,
+            row.currency,
+            row.status,
+            row.createdAt,
+            row.releasedAt,
+          ]),
+        ),
+      );
     }),
   );
 

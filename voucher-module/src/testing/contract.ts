@@ -26,6 +26,7 @@ export function sampleVoucher(overrides: Partial<Voucher> = {}): Voucher {
   return {
     id: 'voucher-default',
     code: 'SAVE10',
+    campaign: null,
     name: 'Save 10',
     description: null,
     type: 'PERCENTAGE',
@@ -414,6 +415,87 @@ export const repositoryContractCases: RepositoryContractCase[] = [
       const redemptions = await repository.listRedemptions(voucher.id, 1, 10);
       assert.equal(redemptions.total, 2);
       assert.equal(redemptions.items[0]?.orderId !== undefined, true);
+    },
+  },
+  {
+    name: 'stores campaign labels, filters by them and reports per campaign',
+    async run(createRepository) {
+      const repository = await createRepository();
+      const shared = await repository.create(
+        sampleVoucher({ id: 'blc-shared', code: 'BLC10', campaign: 'BLUE_LIGHT_CARD' }),
+      );
+      await repository.create(
+        sampleVoucher({
+          id: 'blc-unique',
+          code: 'BLC-U-0001',
+          campaign: 'BLUE_LIGHT_CARD',
+          usageLimitTotal: 1,
+        }),
+      );
+      await repository.create(
+        sampleVoucher({ id: 'other', code: 'OTHER', campaign: 'OTHER_CAMPAIGN' }),
+      );
+
+      const filtered = await repository.list({
+        page: 1,
+        pageSize: 10,
+        campaign: 'blue_light_card',
+      });
+      assert.equal(filtered.total, 2);
+      assert.deepEqual(filtered.items.map((voucher) => voucher.code).sort(), [
+        'BLC-U-0001',
+        'BLC10',
+      ]);
+
+      const updated = await repository.update(
+        shared.id,
+        { campaign: 'MOVED' },
+        new Date('2026-01-04T00:00:00.000Z'),
+      );
+      assert.equal(updated?.campaign, 'MOVED');
+
+      await repository.claim(
+        sampleClaim({ voucherId: shared.id, orderId: 'campaign-order', userId: 'user-1' }),
+      );
+
+      const summaries = await repository.campaignSummaries();
+      const moved = summaries.find((summary) => summary.campaign === 'MOVED');
+      assert.equal(moved?.totalCodes, 1);
+      assert.equal(moved?.activeCodes, 1);
+      assert.equal(moved?.unusedCodes, 0);
+      assert.equal(moved?.redeemed, 1);
+      assert.equal(moved?.released, 0);
+      assert.equal(moved?.totalDiscountAmount, 100);
+
+      const untouched = summaries.find(
+        (summary) => summary.campaign === 'BLUE_LIGHT_CARD',
+      );
+      assert.equal(untouched?.totalCodes, 1);
+      assert.equal(untouched?.unusedCodes, 1);
+      assert.equal(untouched?.redeemed, 0);
+
+      const codes = await repository.campaignCodeRows('blue_light_card');
+      assert.deepEqual(
+        codes.map((row) => row.code),
+        ['BLC-U-0001'],
+      );
+      assert.equal(codes[0]?.redemptions, 0);
+      assert.equal(codes[0]?.usageLimitTotal, 1);
+
+      await repository.release('campaign-order', new Date('2026-01-05T00:00:00.000Z'));
+
+      const afterRelease = (await repository.campaignSummaries()).find(
+        (summary) => summary.campaign === 'MOVED',
+      );
+      assert.equal(afterRelease?.redeemed, 0);
+      assert.equal(afterRelease?.released, 1);
+      assert.equal(afterRelease?.unusedCodes, 1);
+
+      const redemptions = await repository.campaignRedemptionRows('MOVED');
+      assert.equal(redemptions.length, 1);
+      assert.equal(redemptions[0]?.code, 'BLC10');
+      assert.equal(redemptions[0]?.status, 'RELEASED');
+      assert.equal(redemptions[0]?.releasedAt, '2026-01-05T00:00:00.000Z');
     },
   },
   {
