@@ -70,6 +70,16 @@ CREATE INDEX IF NOT EXISTS voucher_redemptions_user_idx
   ON voucher_redemptions (voucher_id, user_id, status);
 `,
   },
+  {
+    id: '002_add_campaign',
+    sql: `ALTER TABLE voucher_vouchers
+  ADD COLUMN IF NOT EXISTS campaign text;
+
+CREATE INDEX IF NOT EXISTS voucher_vouchers_campaign_idx
+  ON voucher_vouchers (campaign)
+  WHERE campaign IS NOT NULL;
+`,
+  },
 ];
 
 /** Table created only by the module, used to track applied migrations. */
